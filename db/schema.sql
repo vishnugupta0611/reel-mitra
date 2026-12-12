@@ -412,6 +412,13 @@ CREATE TABLE IF NOT EXISTS payments (
     CONSTRAINT chk_payments_status CHECK (status IN ('created', 'pending', 'captured', 'succeeded', 'failed', 'refunded'))
 );
 
+-- Cashfree provider identifiers. Legacy Razorpay columns are retained for historical reconciliation only.
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cashfree_order_id VARCHAR(100);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cashfree_payment_id VARCHAR(100);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cashfree_split_status VARCHAR(50);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cashfree_settlement_id VARCHAR(100);
+ALTER TABLE payments ADD COLUMN IF NOT EXISTS cashfree_settlement_status VARCHAR(50);
+
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS razorpay_order_id VARCHAR(100);
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS razorpay_payment_id VARCHAR(100);
 ALTER TABLE payments ADD COLUMN IF NOT EXISTS payment_method VARCHAR(50);
@@ -502,6 +509,23 @@ CREATE TABLE IF NOT EXISTS editor_payout_accounts (
     CONSTRAINT chk_payout_account_status CHECK (account_status IN ('pending_verification', 'validating', 'verified', 'failed', 'inactive'))
 );
 
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS cashfree_vendor_id VARCHAR(100);
+ALTER TABLE editor_payout_accounts ALTER COLUMN razorpay_contact_id DROP NOT NULL;
+ALTER TABLE editor_payout_accounts ALTER COLUMN razorpay_fund_account_id DROP NOT NULL;
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS cashfree_vendor_status VARCHAR(60);
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS kyc_status VARCHAR(60);
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS bank_verification_status VARCHAR(60);
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS verification_rejection_reason TEXT;
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS masked_pan VARCHAR(20);
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS masked_bank_account VARCHAR(30);
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS ifsc_code VARCHAR(20);
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS settlement_method VARCHAR(20) DEFAULT 'BANK';
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS kyc_submitted_at TIMESTAMPTZ;
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS last_verification_at TIMESTAMPTZ;
+ALTER TABLE editor_payout_accounts ADD COLUMN IF NOT EXISTS consent_at TIMESTAMPTZ;
+CREATE UNIQUE INDEX IF NOT EXISTS uq_editor_payout_accounts_cashfree_vendor_id
+  ON editor_payout_accounts(cashfree_vendor_id) WHERE cashfree_vendor_id IS NOT NULL;
+
 CREATE INDEX IF NOT EXISTS idx_editor_payout_accounts_editor_id ON editor_payout_accounts(editor_id);
 CREATE UNIQUE INDEX IF NOT EXISTS uq_editor_payout_accounts_validation_id ON editor_payout_accounts(razorpay_validation_id) WHERE razorpay_validation_id IS NOT NULL;
 
@@ -533,6 +557,28 @@ CREATE TABLE IF NOT EXISTS payouts (
     CONSTRAINT chk_payouts_mode CHECK (mode IN ('IMPS', 'NEFT', 'RTGS', 'UPI')),
     CONSTRAINT chk_payouts_status CHECK (status IN ('queued', 'pending', 'processing', 'processed', 'failed', 'reversed', 'rejected'))
 );
+
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS cashfree_split_id VARCHAR(100);
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS cashfree_settlement_id VARCHAR(100);
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS cashfree_settlement_status VARCHAR(60);
+ALTER TABLE payouts ADD COLUMN IF NOT EXISTS settlement_eligibility_date TIMESTAMPTZ;
+
+CREATE TABLE IF NOT EXISTS cashfree_split_jobs (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), order_id UUID NOT NULL UNIQUE REFERENCES orders(id) ON DELETE CASCADE,
+  cashfree_order_id VARCHAR(100) NOT NULL, vendor_id VARCHAR(100) NOT NULL, percentage NUMERIC(5,2) NOT NULL DEFAULT 80.00,
+  status VARCHAR(30) NOT NULL DEFAULT 'queued', attempts INTEGER NOT NULL DEFAULT 0, next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP,
+  last_error TEXT, cashfree_response JSONB, created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP, updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+CREATE TABLE IF NOT EXISTS cashfree_refunds (
+  id UUID PRIMARY KEY DEFAULT gen_random_uuid(), order_id UUID NOT NULL REFERENCES orders(id) ON DELETE RESTRICT,
+  payment_id UUID NOT NULL REFERENCES payments(id) ON DELETE RESTRICT, refund_id VARCHAR(100) NOT NULL UNIQUE,
+  amount NUMERIC(12,2) NOT NULL CHECK (amount > 0), status VARCHAR(30) NOT NULL DEFAULT 'requested', provider_response JSONB,
+  created_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP
+);
+ALTER TABLE cashfree_refunds ADD COLUMN IF NOT EXISTS next_attempt_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP;
+ALTER TABLE cashfree_refunds ADD COLUMN IF NOT EXISTS attempts INTEGER NOT NULL DEFAULT 0;
+ALTER TABLE cashfree_refunds ADD COLUMN IF NOT EXISTS updated_at TIMESTAMPTZ NOT NULL DEFAULT CURRENT_TIMESTAMP;
+CREATE INDEX IF NOT EXISTS idx_cashfree_refunds_due ON cashfree_refunds(status, next_attempt_at);
 
 CREATE INDEX IF NOT EXISTS idx_payouts_editor_id ON payouts(editor_id);
 CREATE INDEX IF NOT EXISTS idx_payouts_status ON payouts(status);

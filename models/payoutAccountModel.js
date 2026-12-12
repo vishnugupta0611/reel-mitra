@@ -1,6 +1,30 @@
 const db = require("../config/db");
 
 const PayoutAccountModel = {
+  async createCashfree({ editorId, vendorId, vendorStatus, kycStatus, accountHolderName, accountNumber, ifsc, pan, settlementMethod = "BANK" }) {
+    const maskedBank = accountNumber ? `****${String(accountNumber).slice(-4)}` : null;
+    const maskedPan = pan ? `${String(pan).slice(0, 2)}******${String(pan).slice(-2)}` : null;
+    const { rows } = await db.query(
+      `INSERT INTO editor_payout_accounts
+       (editor_id, cashfree_vendor_id, cashfree_vendor_status, kyc_status,
+        bank_verification_status, account_type, account_status, account_label,
+        registered_name, masked_pan, masked_bank_account, ifsc_code,
+        settlement_method, kyc_submitted_at, consent_at)
+       VALUES ($1,$2,$3,$4,'pending','bank_account','pending_verification',$5,$6,$7,$8,$9,$10,CURRENT_TIMESTAMP,CURRENT_TIMESTAMP)
+       RETURNING *;`,
+      [editorId, vendorId, vendorStatus || "IN_KYC_REVIEW", kycStatus || "pending", maskedBank ? `${maskedBank} (${String(ifsc).toUpperCase()})` : null, accountHolderName || null, maskedPan, maskedBank, ifsc ? String(ifsc).toUpperCase() : null, settlementMethod]
+    );
+    return rows[0];
+  },
+
+  async applyCashfreeStatus({ vendorId, vendorStatus, kycStatus, rejectionReason = null }) {
+    const accountStatus = vendorStatus === "ACTIVE" ? "verified" : ["REJECTED", "FAILED"].includes(String(vendorStatus).toUpperCase()) ? "failed" : "pending_verification";
+    const { rows } = await db.query(
+      `UPDATE editor_payout_accounts SET cashfree_vendor_status=$1, kyc_status=COALESCE($2,kyc_status), account_status=$3, verification_rejection_reason=$4, failure_reason=$4, last_verification_at=CURRENT_TIMESTAMP WHERE cashfree_vendor_id=$5 RETURNING *;`,
+      [vendorStatus, kycStatus, accountStatus, rejectionReason, vendorId]
+    );
+    return rows[0] || null;
+  },
   async findLatestContactByEditorId(editorId) {
     const { rows } = await db.query(
       "SELECT razorpay_contact_id FROM editor_payout_accounts WHERE editor_id = $1 ORDER BY created_at ASC LIMIT 1;",

@@ -6,6 +6,7 @@ const {
   getMinWithdrawalAmount,
   RazorpayX,
 } = require("../config/razorpay");
+const { Cashfree } = require("../config/cashfree");
 
 function isUuid(val) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val || "");
@@ -42,6 +43,48 @@ function extractPayoutFailureReason(entity) {
 }
 
 const PayoutController = {
+  async listCashfreeSettlements(req, res, next) {
+    try {
+      if (!req.editor) return res.status(403).json({ error: "Editor profile required" });
+      const account = await PayoutAccountModel.findCashfreeByEditorId(req.editor.id);
+      if (!account) return res.status(404).json({ error: "Cashfree vendor not found" });
+      const settlements = await Cashfree.fetchVendorSettlements(account.cashfree_vendor_id);
+      return res.json({ vendor_id: account.cashfree_vendor_id, settlements });
+    } catch (e) { next(e); }
+  },
+  async createCashfreeVendor(req, res, next) {
+    try {
+      if (!req.editor) return res.status(403).json({ error: "Editor profile required" });
+      const { legal_name, pan, account_holder_name, account_number, ifsc, email, phone } = req.body;
+      if (!legal_name || !pan || !account_holder_name || !account_number || !ifsc) return res.status(400).json({ error: "legal_name, pan, account_holder_name, account_number and ifsc are required" });
+      const vendorId = `editor_${req.editor.id.replace(/-/g, "")}`;
+      const vendor = await Cashfree.createVendor({ vendor_id: vendorId, status: "ACTIVE", name: legal_name, email: email || req.user.email, phone: phone || req.user.phone, verify_account: true, dashboard_access: false, bank: { account_number: String(account_number), account_holder: account_holder_name, ifsc: String(ifsc).toUpperCase() }, kyc_details: { account_type: "INDIVIDUAL", pan: String(pan).toUpperCase() } });
+      const account = await PayoutAccountModel.createCashfree({ editorId: req.editor.id, vendorId, vendorStatus: vendor.status || "IN_KYC_REVIEW", kycStatus: vendor.status === "ACTIVE" ? "verified" : "pending", accountHolderName: account_holder_name, accountNumber: account_number, ifsc, pan });
+      return res.status(201).json({ message: "Cashfree vendor created; KYC verification is asynchronous", vendor, payout_account: account });
+    } catch (error) { next(error); }
+  },
+
+  async uploadCashfreeDocument(req, res, next) {
+    try {
+      if (!req.editor) return res.status(403).json({ error: "Editor profile required" });
+      const account = (await PayoutAccountModel.findByEditorId(req.editor.id)).find((a) => a.cashfree_vendor_id);
+      if (!account) return res.status(404).json({ error: "Create a Cashfree vendor first" });
+      if (!req.file) return res.status(400).json({ error: "file is required" });
+      const result = await Cashfree.uploadVendorDocument(account.cashfree_vendor_id, { docType: req.body.doc_type, docValue: req.body.doc_value, file: req.file.buffer, filename: req.file.originalname, contentType: req.file.mimetype });
+      return res.status(201).json({ message: "KYC document uploaded", result });
+    } catch (error) { next(error); }
+  },
+
+  async syncCashfreeVendor(req, res, next) {
+    try {
+      if (!req.editor) return res.status(403).json({ error: "Editor profile required" });
+      const account = (await PayoutAccountModel.findByEditorId(req.editor.id)).find((a) => a.cashfree_vendor_id);
+      if (!account) return res.status(404).json({ error: "Cashfree vendor not found" });
+      const vendor = await Cashfree.fetchVendor(account.cashfree_vendor_id);
+      const updated = await PayoutAccountModel.applyCashfreeStatus({ vendorId: account.cashfree_vendor_id, vendorStatus: vendor.status, kycStatus: vendor.kyc_status || vendor.status, rejectionReason: vendor.rejection_reason || vendor.error?.description });
+      return res.json({ vendor, payout_account: updated });
+    } catch (error) { next(error); }
+  },
   /**
    * Setup editor payout account (Bank Account or UPI VPA) via RazorpayX Contacts & Fund Accounts
    */

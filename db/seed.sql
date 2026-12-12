@@ -14,11 +14,11 @@ INSERT INTO categories (id, parent_id, name, slug, description, sort_order) VALU
 ON CONFLICT (slug) DO NOTHING;
 
 -- 2. Insert Users (1 Client, 1 Editor, 1 Admin)
--- Password hash: placeholder for demonstration
+-- Password for all seed users is: Password@123
 INSERT INTO users (id, first_name, last_name, email, phone, password_hash, role) VALUES
-('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Aarav', 'Sharma', 'aarav.client@reelmitra.com', '+919876543210', '$2b$12$eXampLeHashForDemoPassword123', 'client'),
-('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Rohan', 'Verma', 'rohan.editor@reelmitra.com', '+919876543211', '$2b$12$eXampLeHashForDemoPassword456', 'editor'),
-('cccccccc-cccc-cccc-cccc-cccccccccccc', 'Admin', 'User', 'admin@reelmitra.com', '+919876543212', '$2b$12$eXampLeHashForDemoPassword789', 'admin')
+('aaaaaaaa-aaaa-aaaa-aaaa-aaaaaaaaaaaa', 'Aarav', 'Sharma', 'aarav.client@reelmitra.com', '+919876543210', '$2b$10$83RQsuPHuB3ySGBNuMwLWuvgEaMEkRN4yO75r.zj2gXIagD/.ukPO', 'client'),
+('bbbbbbbb-bbbb-bbbb-bbbb-bbbbbbbbbbbb', 'Rohan', 'Verma', 'rohan.editor@reelmitra.com', '+919876543211', '$2b$10$83RQsuPHuB3ySGBNuMwLWuvgEaMEkRN4yO75r.zj2gXIagD/.ukPO', 'editor'),
+('cccccccc-cccc-cccc-cccc-cccccccccccc', 'Admin', 'User', 'admin@reelmitra.com', '+919876543212', '$2b$10$83RQsuPHuB3ySGBNuMwLWuvgEaMEkRN4yO75r.zj2gXIagD/.ukPO', 'admin')
 ON CONFLICT (email) DO NOTHING;
 
 -- 3. Insert Editor Profile

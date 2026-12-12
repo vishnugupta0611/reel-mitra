@@ -1,12 +1,9 @@
 const OrderModel = require("../models/orderModel");
+const db = require("../config/db");
 const PaymentModel = require("../models/paymentModel");
 const PayoutModel = require("../models/payoutModel");
 const PayoutAccountModel = require("../models/payoutAccountModel");
-const {
-  getRazorpayClient,
-  verifyPaymentSignature,
-  verifyWebhookSignature,
-} = require("../config/razorpay");
+const { Cashfree, verifyWebhookSignature } = require("../config/cashfree");
 
 function isUuid(val) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val || "");
@@ -21,9 +18,23 @@ function wrapRazorpayError(err, fallback = "Razorpay request failed") {
 }
 
 const PaymentController = {
-  /**
-   * Create a Razorpay Payment Gateway order using DB-saved amount
-   */
+  async splitStatus(req, res, next) {
+    try {
+      const order = await OrderModel.findById(req.params.order_id);
+      if (!order || (order.client_id !== req.user.id && order.editor_user_id !== req.user.id && req.user.role !== "admin")) return res.status(404).json({ error: "Order not found" });
+      const payment = await PaymentModel.findCapturedByOrderId(order.id);
+      if (!payment) return res.status(404).json({ error: "No captured payment for order" });
+      const split = await Cashfree.fetchSplit(payment.razorpay_order_id);
+      return res.json({ order_id: order.id, split });
+    } catch (e) { next(e); }
+  },
+  async queueSplit(req, res, next) {
+    try { const order = await OrderModel.findById(req.body.order_id); if (!order || (order.client_id !== req.user.id && req.user.role !== "admin")) return res.status(404).json({ error: "Order not found" }); const payment = await PaymentModel.findCapturedByOrderId(order.id); if (!payment) return res.status(409).json({ error: "Payment must be captured before splitting" }); const account = await PayoutAccountModel.findCashfreeByEditorId(order.editor_id); if (!account || account.cashfree_vendor_status !== "ACTIVE") return res.status(409).json({ error: "Editor Cashfree vendor is not ACTIVE" }); if (Date.now() - new Date(payment.paid_at || payment.created_at).getTime() < 120000) return res.status(409).json({ error: "Cashfree requires two minutes after payment before splitting" }); const job = await PaymentModel.queueCashfreeSplit({ orderId: order.id, cashfreeOrderId: payment.razorpay_order_id, vendorId: account.cashfree_vendor_id }); return res.status(202).json({ message: "Split queued for Cashfree processing", job }); } catch (e) { next(e); }
+  },
+  async queueRefund(req, res, next) {
+    try { const order = await OrderModel.findById(req.body.order_id); if (!order || (order.client_id !== req.user.id && req.user.role !== "admin")) return res.status(404).json({ error: "Order not found" }); const payment = await PaymentModel.findCapturedByOrderId(order.id); if (!payment) return res.status(409).json({ error: "Only captured payments can be refunded" }); const amount = Number(req.body.refund_amount || payment.amount); if (!Number.isFinite(amount) || amount <= 0 || amount > Number(payment.amount)) return res.status(400).json({ error: "Invalid refund amount" }); const refundId = String(req.body.refund_id || `refund_${order.id}_${Date.now()}`); const record = await PaymentModel.createRefundAtomically({ orderId: order.id, paymentId: payment.id, refundId, amount, capturedAmount: payment.amount }); return res.status(202).json({ message: "Refund queued for Cashfree processing", refund: record }); } catch (e) { next(e); }
+  },
+  /** Create a Cashfree Payment Gateway order using the DB-saved amount. */
   async createOrder(req, res, next) {
     try {
       const { order_id } = req.body;
@@ -58,27 +69,26 @@ const PaymentController = {
       const amountPaise = Math.round(orderAmount * 100);
       const currency = (order.currency || "INR").trim().toUpperCase();
 
-      const razorpay = getRazorpayClient();
-      let rzpOrder;
-      try {
-        rzpOrder = await razorpay.orders.create({
-          amount: amountPaise,
-          currency,
-          receipt: `ord_${order.id.replace(/-/g, "").slice(0, 32)}`,
-          notes: {
-            order_id: order.id,
-            client_id: order.client_id,
-            editor_id: order.editor_id,
-          },
-        });
-      } catch (rzpErr) {
-        throw wrapRazorpayError(rzpErr, "Failed to create Razorpay order");
-      }
+      const cashfreeOrderId = `reelmitra_${order.id.replace(/-/g, "").slice(0, 24)}`;
+      const cfOrder = await Cashfree.createOrder({
+        order_id: cashfreeOrderId,
+        order_amount: orderAmount,
+        order_currency: currency,
+        customer_details: {
+          customer_id: order.client_id,
+          customer_name: `${order.client_first_name || "Client"} ${order.client_last_name || ""}`.trim(),
+          customer_email: order.client_email,
+        },
+        order_meta: {
+          return_url: process.env.CASHFREE_RETURN_URL,
+          notify_url: process.env.CASHFREE_NOTIFY_URL,
+        },
+      });
 
       const payment = await PaymentModel.create({
         orderId: order.id,
         payerId: req.user.id,
-        razorpayOrderId: rzpOrder.id,
+        razorpayOrderId: cfOrder.order_id || cashfreeOrderId,
         amount: orderAmount,
         currency,
         platformFee: Number(order.platform_fee || 0),
@@ -87,9 +97,9 @@ const PaymentController = {
       });
 
       return res.status(201).json({
-        message: "Razorpay order created",
-        key_id: process.env.RAZORPAY_KEY_ID,
-        razorpay_order: rzpOrder,
+        message: "Cashfree order created",
+        cashfree_order: cfOrder,
+        payment_session_id: cfOrder.payment_session_id,
         payment,
       });
     } catch (error) {
@@ -98,29 +108,14 @@ const PaymentController = {
   },
 
   /**
-   * Never trust frontend payment success. Verify HMAC signature + Razorpay payment status.
+   * Never trust frontend payment success. Verify payment status server-side with Cashfree.
    */
   async verifyPayment(req, res, next) {
     try {
-      const { razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
+      const { order_id } = req.body;
 
-      if (!razorpay_order_id || !razorpay_payment_id || !razorpay_signature) {
-        return res.status(400).json({
-          error: "razorpay_order_id, razorpay_payment_id, and razorpay_signature are required",
-        });
-      }
-
-      const isValid = verifyPaymentSignature({
-        razorpayOrderId: razorpay_order_id,
-        razorpayPaymentId: razorpay_payment_id,
-        razorpaySignature: razorpay_signature,
-      });
-
-      if (!isValid) {
-        return res.status(400).json({ error: "Invalid payment signature" });
-      }
-
-      const paymentRecord = await PaymentModel.findByRazorpayOrderId(razorpay_order_id);
+      if (!order_id) return res.status(400).json({ error: "order_id is required" });
+      const paymentRecord = await PaymentModel.findByRazorpayOrderId(order_id);
       if (!paymentRecord) {
         return res.status(404).json({ error: "Payment record not found" });
       }
@@ -129,44 +124,19 @@ const PaymentController = {
         return res.status(403).json({ error: "Unauthorized access to this payment" });
       }
 
-      const razorpay = getRazorpayClient();
-      let rzpPayment;
-      try {
-        rzpPayment = await razorpay.payments.fetch(razorpay_payment_id);
-        if (rzpPayment.status === "authorized") {
-          rzpPayment = await razorpay.payments.capture(
-            razorpay_payment_id,
-            Math.round(Number(paymentRecord.amount) * 100),
-            (paymentRecord.currency || "INR").trim()
-          );
-        }
-      } catch (rzpErr) {
-        throw wrapRazorpayError(rzpErr, "Failed to verify payment with Razorpay");
-      }
-
-      if (rzpPayment.order_id && rzpPayment.order_id !== razorpay_order_id) {
-        return res.status(400).json({ error: "Payment does not match Razorpay order ID" });
-      }
-
-      if (rzpPayment.status === "failed") {
-        await PaymentModel.markFailed({
-          razorpayOrderId: razorpay_order_id,
-          razorpayPaymentId: razorpay_payment_id,
-        });
-        return res.status(400).json({ error: "Payment failed on Razorpay" });
-      }
-
-      if (rzpPayment.status !== "captured") {
+      const payments = await Cashfree.fetchPayments(order_id);
+      const successful = payments.find((p) => p.payment_status === "SUCCESS");
+      if (!successful) {
         return res.status(400).json({
-          error: `Payment is not captured yet (current status: ${rzpPayment.status})`,
+          error: "Payment is not successful yet",
         });
       }
 
       const result = await PaymentModel.markCapturedAndCreateEarning({
-        razorpayOrderId: razorpay_order_id,
-        razorpayPaymentId: razorpay_payment_id,
-        paymentMethod: rzpPayment.method || null,
-        paidAt: rzpPayment.created_at ? new Date(rzpPayment.created_at * 1000) : new Date(),
+        razorpayOrderId: order_id,
+        razorpayPaymentId: successful.cf_payment_id || successful.payment_id || null,
+        paymentMethod: successful.payment_group || null,
+        paidAt: successful.payment_completion_time ? new Date(successful.payment_completion_time) : new Date(),
       });
 
       return res.json({
@@ -187,15 +157,34 @@ const PaymentController = {
    */
   async handleWebhook(req, res, next) {
     try {
-      const signature = req.headers["x-razorpay-signature"];
-      const isValid = verifyWebhookSignature(req.rawBody, signature);
+      const signature = req.headers["x-webhook-signature"] || req.headers["x-cashfree-signature"];
+      const timestamp = req.headers["x-webhook-timestamp"];
+      const isValid = verifyWebhookSignature(req.rawBody, signature, timestamp);
 
       if (!isValid) {
         return res.status(400).json({ error: "Invalid webhook signature" });
       }
 
-      const event = req.body?.event;
+      const event = req.body?.type || req.body?.event || req.body?.event_name;
       const payload = req.body?.payload || {};
+
+      // Cashfree webhook payloads differ by product/version; normalize the common order/refund/split fields.
+      const orderId = req.body?.order_id || payload.order?.order_id || payload.payment?.order_id || payload.refund?.order_id || payload.split?.order_id;
+      if (orderId && /payment|order/i.test(event || "")) {
+        const payments = await Cashfree.fetchPayments(orderId).catch(() => []);
+        const success = payments.find((p) => p.payment_status === "SUCCESS");
+        if (success) {
+          const existing = await PaymentModel.findByRazorpayOrderId(orderId);
+          if (existing) await PaymentModel.markCapturedAndCreateEarning({ razorpayOrderId: orderId, razorpayPaymentId: success.cf_payment_id || success.payment_id, paymentMethod: success.payment_group || null, paidAt: new Date() });
+        }
+      }
+      if (orderId && /split|settlement/i.test(event || "")) {
+        await PaymentModel.updateSplitByCashfreeOrder(orderId, /fail|reject/i.test(event) ? "failed" : "completed", req.body);
+      }
+      if (orderId && /refund/i.test(event || "")) {
+        const refundId = req.body?.refund_id || payload.refund?.refund_id;
+        if (refundId) await db.query("UPDATE cashfree_refunds SET status=$1, provider_response=$2 WHERE refund_id=$3", [/fail|reject/i.test(event) ? "failed" : "processed", req.body, refundId]);
+      }
 
       if (event === "payment.captured") {
         const entity = payload.payment?.entity;

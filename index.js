@@ -1,6 +1,7 @@
 require("dotenv").config();
 const path = require("path");
 const express = require("express");
+const { startCashfreeWorker } = require("./jobs/cashfreeWorker");
 const cookieParser = require("cookie-parser");
 const { Pool } = require("pg");
 const db = require("./config/db");
@@ -84,7 +85,7 @@ async function getDatabaseContext(connectionString) {
   return context;
 }
 
-// Middlewares (capture rawBody for Razorpay webhook signature verification)
+// Middlewares (capture rawBody for Cashfree webhook signature verification)
 app.use(
   express.json({
     verify: (req, res, buf) => {
@@ -274,6 +275,7 @@ app.use(errorHandler);
 const PORT = process.env.PORT || 5000;
 
 if (require.main === module) {
+  startCashfreeWorker();
   app.listen(PORT, async () => {
     console.log(`🚀 PostgreSQL Query Viewer running on http://localhost:${PORT}`);
     try {

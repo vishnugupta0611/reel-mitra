@@ -1,6 +1,18 @@
 const db = require("../config/db");
 
 const PaymentModel = {
+  async queueCashfreeSplit({ orderId, cashfreeOrderId, vendorId }) {
+    const { rows } = await db.query(`INSERT INTO cashfree_split_jobs (order_id,cashfree_order_id,vendor_id) VALUES ($1,$2,$3) ON CONFLICT (order_id) DO NOTHING RETURNING *`, [orderId, cashfreeOrderId, vendorId]);
+    return rows[0] || null;
+  },
+  async refundTotals(orderId) { const { rows } = await db.query("SELECT COALESCE(SUM(amount),0) AS total FROM cashfree_refunds WHERE order_id=$1 AND status NOT IN ('failed','cancelled')", [orderId]); return Number(rows[0].total || 0); },
+  async createRefundRecord({ orderId, paymentId, refundId, amount }) { const { rows } = await db.query("INSERT INTO cashfree_refunds (order_id,payment_id,refund_id,amount) VALUES ($1,$2,$3,$4) RETURNING *", [orderId,paymentId,refundId,amount]); return rows[0]; },
+  async createRefundAtomically({ orderId, paymentId, refundId, amount, capturedAmount }) {
+    const client = await db.pool.connect();
+    try { await client.query("BEGIN"); await client.query("SELECT id FROM payments WHERE id=$1 FOR UPDATE", [paymentId]); const { rows } = await client.query("SELECT COALESCE(SUM(amount),0) AS total FROM cashfree_refunds WHERE order_id=$1 AND status NOT IN ('failed','cancelled')", [orderId]); if (Number(rows[0].total) + Number(amount) > Number(capturedAmount)) { const e = new Error("Cumulative refunds cannot exceed captured amount"); e.statusCode=400; throw e; } const { rows: inserted } = await client.query("INSERT INTO cashfree_refunds (order_id,payment_id,refund_id,amount) VALUES ($1,$2,$3,$4) RETURNING *", [orderId,paymentId,refundId,amount]); await client.query("COMMIT"); return inserted[0]; } catch (e) { await client.query("ROLLBACK"); throw e; } finally { client.release(); }
+  },
+  async updateSplitByCashfreeOrder(cashfreeOrderId, status, response = null) { const { rows } = await db.query("UPDATE cashfree_split_jobs SET status=$1, cashfree_response=COALESCE($2,cashfree_response), updated_at=CURRENT_TIMESTAMP WHERE cashfree_order_id=$3 RETURNING *", [status, response, cashfreeOrderId]); return rows[0] || null; },
+  async queueRefund({ orderId, paymentId, refundId, amount }) { return this.createRefundRecord({ orderId, paymentId, refundId, amount }); },
   /**
    * Record a Razorpay order/payment attempt
    */

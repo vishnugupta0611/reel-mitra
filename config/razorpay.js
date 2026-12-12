@@ -1,5 +1,8 @@
 const crypto = require("crypto");
-const Razorpay = require("razorpay");
+// Compatibility module retained for historical model imports. New runtime payment
+// collection is implemented in config/cashfree.js; no Razorpay SDK is required.
+let Razorpay = null;
+try { Razorpay = require("razorpay"); } catch (_) {}
 
 const RAZORPAYX_BASE_URL = "https://api.razorpay.com/v1";
 
@@ -30,6 +33,11 @@ function getMinWithdrawalAmount() {
 }
 
 function getRazorpayClient() {
+  if (!Razorpay) {
+    const err = new Error("Razorpay runtime integration was removed; use Cashfree");
+    err.statusCode = 410;
+    throw err;
+  }
   if (!isRazorpayConfigured()) {
     const err = new Error("Razorpay API keys are not configured in .env");
     err.statusCode = 500;

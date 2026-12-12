@@ -6,7 +6,9 @@ const PaymentModel = require("../models/paymentModel");
 const EarningModel = require("../models/earningModel");
 const ReviewModel = require("../models/reviewModel");
 
-const PLATFORM_COMMISSION_PERCENT = 20.0;
+const PLATFORM_COMMISSION_PERCENT = Number.parseFloat(
+  process.env.PLATFORM_COMMISSION_PERCENTAGE || "20"
+);
 
 function isUuid(val) {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(val || "");

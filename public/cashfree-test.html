@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ReelMitra Cashfree Sandbox Test</title>
+  <link rel="stylesheet" href="/cashfree-test.css">
+  <script src="https://sdk.cashfree.com/js/v3/cashfree.js"></script>
+</head>
+<body>
+  <main class="shell">
+    <h1>Cashfree sandbox test</h1>
+    <p class="muted">Use a client JWT and valid editor/category UUIDs from your sandbox database.</p>
+
+    <section class="card">
+      <h2>1. Login</h2>
+      <label>API base URL <input id="baseUrl" value="/api/v1"></label>
+      <div class="tabs"><button class="tab active" data-tab="clientLogin">Client</button><button class="tab" data-tab="editorLogin">Editor</button></div>
+      <div id="clientLogin" class="tabPanel">
+        <div class="grid"><label>Email <input id="clientEmail" type="email" value="aarav.client@reelmitra.com"></label><label>Password <input id="clientPassword" type="password" value="Password@123"></label></div>
+        <button id="clientLoginBtn">Login as client</button>
+      </div>
+      <div id="editorLogin" class="tabPanel hidden">
+        <div class="grid"><label>Email <input id="editorEmail" type="email" value="rohan.editor@reelmitra.com"></label><label>Password <input id="editorPassword" type="password" value="Password@123"></label></div>
+        <button id="editorLoginBtn">Login as editor</button>
+      </div>
+      <pre id="loginOutput"></pre>
+      <label>Active JWT <textarea id="token" rows="3" placeholder="Login above or paste a token"></textarea></label>
+      <div class="editorActions"><button id="loadEditor" disabled>Load editor profile</button><button id="loadEarnings" disabled>Load editor wallet</button></div>
+      <pre id="editorOutput"></pre>
+    </section>
+
+    <section class="card">
+      <h2>2. Connection data</h2>
+      <div class="grid">
+        <label>Editor UUID <input id="editorId" value="eeeeeeee-eeee-eeee-eeee-eeeeeeeeeeee"></label>
+        <label>Category UUID <input id="categoryId" value="22222222-2222-2222-2222-222222222222"></label>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>3. Create project order</h2>
+      <div class="grid">
+        <label>Title <input id="title" value="Sandbox reel project"></label>
+        <label>Amount (INR) <input id="amount" type="number" min="1" value="1000"></label>
+      </div>
+      <label>Brief <textarea id="brief" rows="3">Create a short promotional reel.</textarea></label>
+      <label>Requested deadline <input id="deadline" type="date"></label>
+      <button id="createOrder">Create order</button>
+      <pre id="orderOutput"></pre>
+    </section>
+
+    <section class="card">
+      <h2>4. Create Cashfree payment</h2>
+      <label>Backend order UUID <input id="orderId" placeholder="Filled after order creation"></label>
+      <button id="createPayment">Create payment session</button>
+      <button id="openCheckout" disabled>Open Cashfree checkout</button>
+      <button id="verifyPayment" disabled>Verify payment</button>
+      <button id="queueSplit" disabled>Queue 80:20 split</button>
+      <button id="queueRefund" disabled>Queue full refund</button>
+      <pre id="paymentOutput"></pre>
+    </section>
+
+    <section class="card">
+      <h2>5. Inspect order</h2>
+      <button id="loadOrder">Load order details</button>
+      <pre id="statusOutput"></pre>
+    </section>
+  </main>
+  <script src="/cashfree-test.js"></script>
+</body>
+</html>
